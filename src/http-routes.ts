@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
 import { dispatchInboundDirectDmWithRuntime } from "openclaw/plugin-sdk/channel-inbound";
+import { dispatchGatewayMethod } from "openclaw/plugin-sdk/gateway-method-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import {
   createFixedWindowRateLimiter,
@@ -26,6 +27,13 @@ import { startTypingKeepalive } from "./typing.js";
 import type { StoredTwilioRuntime } from "./runtime-store.js";
 import { getRuntimeForPhoneNumber } from "./runtime-store.js";
 import { createReplayCache } from "./replay-cache.js";
+import {
+  codyModelsAvailable,
+  parseModelCommand,
+  revertIdleCodyMax,
+  runModelCommand,
+  type GatewayCall,
+} from "./model-switch.js";
 
 const MEDIA_MAX_BYTES = 16 * 1024 * 1024; // 16MB (Twilio's WhatsApp media limit)
 const WEBHOOK_MAX_BODY_BYTES = 128 * 1024;
@@ -35,6 +43,46 @@ const webhookRateLimiter = createFixedWindowRateLimiter({
   maxTrackedKeys: 4_096,
 });
 const replayCache = createReplayCache({ ttlMs: 10 * 60_000, maxEntries: 10_000 });
+// A blocked sender is told why at most once per window (not on every message).
+const BLOCKED_NOTICE_WINDOW_MS = 6 * 60 * 60_000;
+const blockedNoticeSentAt = new Map<string, number>();
+export const BLOCKED_SENDER_NOTICE =
+  "Este número no está autorizado para hablar con este agente. Pide al administrador de tu empresa que lo añada en Cody, en la configuración de WhatsApp del agente.";
+export const MODEL_SWITCH_UNAVAILABLE = "El cambio de modelo no está disponible en este número.";
+
+export function shouldSendBlockedNotice(key: string, now = Date.now()): boolean {
+  const last = blockedNoticeSentAt.get(key);
+  if (last !== undefined && now - last < BLOCKED_NOTICE_WINDOW_MS) return false;
+  if (blockedNoticeSentAt.size > 4_096) blockedNoticeSentAt.clear();
+  blockedNoticeSentAt.set(key, now);
+  return true;
+}
+
+type SendMessage = typeof sendTwilioWhatsappMessage;
+
+/** Session key of this sender's conversation with the number's agent (same route as dispatch). */
+function resolveConversationRoute(
+  api: OpenClawPluginApi,
+  cfg: StoredTwilioRuntime["cfg"],
+  accountId: string,
+  fromPhone: string,
+): { sessionKey: string; agentId: string } | undefined {
+  try {
+    const routing = (api.runtime as unknown as {
+      channel?: { routing?: { resolveAgentRoute?: (input: unknown) => { sessionKey?: string; agentId?: string } } };
+    }).channel?.routing;
+    const route = routing?.resolveAgentRoute?.({
+      cfg,
+      channel: "twilio-whatsapp",
+      accountId,
+      peer: { kind: "direct", id: fromPhone },
+    });
+    return route?.sessionKey && route.agentId ? { sessionKey: route.sessionKey, agentId: route.agentId } : undefined;
+  } catch (err) {
+    console.error("[twilio-whatsapp] Could not resolve the conversation route:", err);
+    return undefined;
+  }
+}
 
 type DispatchInbound = typeof dispatchInboundDirectDmWithRuntime;
 
@@ -532,10 +580,15 @@ export function registerTwilioWhatsappHttpRoutes(
   dependencies: {
     dispatchInbound?: DispatchInbound;
     downloadMedia?: typeof downloadTwilioMedia;
+    dispatchGateway?: GatewayCall;
+    sendMessage?: SendMessage;
   } = {},
 ): void {
   const dispatchInbound = dependencies.dispatchInbound ?? dispatchInboundDirectDmWithRuntime;
   const downloadMedia = dependencies.downloadMedia ?? downloadTwilioMedia;
+  const gateway: GatewayCall =
+    dependencies.dispatchGateway ?? ((method, params) => dispatchGatewayMethod(method, params));
+  const sendMessage = dependencies.sendMessage ?? sendTwilioWhatsappMessage;
   api.registerHttpRoute({
     path: "/twilio/whatsapp/events",
     auth: "plugin",
@@ -629,13 +682,30 @@ export function registerTwilioWhatsappHttpRoutes(
 
       const inboundAccess = resolveTwilioInboundAccess({
         channelConfig: getTwilioChannelConfig(stored.cfg),
+        accountId: account.accountId,
         senderPhone: fromPhone,
       });
+      const reply = async (body: string): Promise<void> => {
+        try {
+          await sendMessage({
+            accountSid: account.accountSid,
+            authToken: account.authToken,
+            from: toPhone,
+            to: fromPhone,
+            body,
+          });
+        } catch (err) {
+          console.error(`[twilio-whatsapp] Plugin reply failed for account=${account.accountId}:`, err);
+        }
+      };
       if (!inboundAccess.allowed) {
         console.warn(
           `[twilio-whatsapp] Blocked inbound sender for account=${account.accountId}: ${inboundAccess.reason}`,
         );
         twimlOk(res);
+        if (inboundAccess.restricted && shouldSendBlockedNotice(`${account.accountId}:${fromPhone}`)) {
+          await reply(BLOCKED_SENDER_NOTICE);
+        }
         return true;
       }
 
@@ -646,6 +716,32 @@ export function registerTwilioWhatsappHttpRoutes(
       }
 
       const receivedAt = Date.now();
+
+      const modelCommand = !hasMedia ? parseModelCommand(messageText) : undefined;
+      if (modelCommand) {
+        // Answered here, never sent to the agent.
+        twimlOk(res);
+        const cfg = stored.cfg as unknown as Record<string, unknown>;
+        const route = resolveConversationRoute(api, stored.cfg, account.accountId, fromPhone);
+        if (!inboundAccess.modelSwitchAllowed || !codyModelsAvailable(cfg) || !route) {
+          console.log(`[twilio-whatsapp] Model command refused for account=${account.accountId}`);
+          await reply(MODEL_SWITCH_UNAVAILABLE);
+          return true;
+        }
+        const text = await runModelCommand({
+          command: modelCommand,
+          cfg,
+          agentId: route.agentId,
+          sessionKey: route.sessionKey,
+          gateway,
+        }).catch((err) => {
+          console.error("[twilio-whatsapp] Model command failed:", err);
+          return "No he podido cambiar el modelo. Inténtalo de nuevo en un momento.";
+        });
+        console.log(`[twilio-whatsapp] Model command ${modelCommand} for account=${account.accountId}`);
+        await reply(text);
+        return true;
+      }
 
       // Twilio receives its acknowledgement before any media or agent work. The
       // handler deliberately remains pending so OpenClaw retains the request's
@@ -683,6 +779,23 @@ export function registerTwilioWhatsappHttpRoutes(
         resolvedMedia,
         commandAuthorized: inboundAccess.commandAuthorized,
       };
+
+      const routeCfg = stored.cfg as unknown as Record<string, unknown>;
+      if (inboundAccess.modelSwitchAllowed && codyModelsAvailable(routeCfg)) {
+        const route = resolveConversationRoute(api, stored.cfg, account.accountId, fromPhone);
+        if (route) {
+          const notice = await revertIdleCodyMax({
+            cfg: routeCfg,
+            agentId: route.agentId,
+            sessionKey: route.sessionKey,
+            gateway,
+          }).catch((err) => {
+            console.error("[twilio-whatsapp] Idle Cody Max check failed:", err);
+            return undefined;
+          });
+          if (notice) await reply(notice);
+        }
+      }
 
       if (hasMedia && resolvedMedia.length > 0) {
         await queueMediaBatch(api, dispatchInbound, pendingMediaKey, {

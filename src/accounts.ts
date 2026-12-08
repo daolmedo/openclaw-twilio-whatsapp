@@ -11,6 +11,8 @@ type TwilioAccountEntry = {
   accountSid: string;
   authToken: string;
   phoneNumber: string;
+  /** Senders allowed to talk to this number's agent; empty/absent = channel policy. */
+  allowFrom?: Array<string | number>;
 };
 
 export type TwilioDmPolicy = "pairing" | "allowlist" | "open" | "disabled";
@@ -66,7 +68,12 @@ export function findTwilioAccountByPhoneNumber(
   for (const [id, entry] of Object.entries(ch.accounts)) {
     const normalized = normalizePhoneNumber(entry.phoneNumber);
     if (normalized === normalizePhoneNumber(phoneNumber)) {
-      return { accountId: id, ...entry };
+      return {
+        accountId: id,
+        accountSid: entry.accountSid,
+        authToken: entry.authToken,
+        phoneNumber: entry.phoneNumber,
+      };
     }
   }
   return undefined;
