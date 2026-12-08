@@ -1,0 +1,75 @@
+name: Build, publish to S3 and deploy
+
+# Like cody-ops, cody-memory and cody-models: every push to main checks the
+# plugin (typecheck, tests, build), uploads it to S3 and installs it on every
+# managed production instance, one at a time with rollback (see
+# .github/scripts/deploy-plugin.sh). A push that does not bump the version
+# deploys nothing. exp/** branches only upload under versions/, for manual
+# installs on the bastion. The provisioner installs new instances from the
+# fixed-name tarball ($S3_PREFIX/twilio-whatsapp.tgz). Releases no longer go
+# to npm.
+on:
+  push:
+    branches: [main, 'exp/**']
+  workflow_dispatch:
+
+concurrency:
+  group: twilio-whatsapp-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_DEFAULT_REGION: eu-west-2
+  S3_PREFIX: s3://cody-ops-plugin-releases/twilio-whatsapp
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - run: npm ci
+      # Typecheck, tests and the esbuild bundle (dist/index.js).
+      - run: npm run check
+      - run: npm pack --ignore-scripts
+      - name: Release facts
+        id: release
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./package.json").version')"
+          tarball="daolmedo-openclaw-twilio-whatsapp-$version.tgz"
+          test -f "$tarball"
+          tar -tzf "$tarball" > tarball-files.txt
+          grep -qx 'package/dist/index.js' tarball-files.txt
+          grep -qx 'package/openclaw.plugin.json' tarball-files.txt
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$tarball" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - name: Upload to S3
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.release.outputs.version }}"
+          tarball="${{ steps.release.outputs.tarball }}"
+          aws s3 cp "$tarball" "$S3_PREFIX/versions/$version/$tarball" \
+            --content-type application/gzip \
+            --cache-control "public,max-age=31536000,immutable"
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then exit 0; fi
+          aws s3 cp "$tarball" "$S3_PREFIX/twilio-whatsapp.tgz" \
+            --content-type application/gzip \
+            --cache-control "no-cache"
+      - name: Deploy to customer instances
+        if: github.ref == 'refs/heads/main'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.release.outputs.version }}"
+          .github/scripts/deploy-plugin.sh twilio-whatsapp "$version" \
+            "$S3_PREFIX/versions/$version/${{ steps.release.outputs.tarball }}" \
+            "${{ steps.release.outputs.sha256 }}" \
+            "$S3_PREFIX/versions/{version}/daolmedo-openclaw-twilio-whatsapp-{version}.tgz"
