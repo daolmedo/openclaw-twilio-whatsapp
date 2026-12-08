@@ -2,7 +2,7 @@
   "id": "twilio-whatsapp",
   "name": "Twilio WhatsApp",
   "description": "WhatsApp channel via Twilio Business API (ISV/WABA)",
-  "version": "1.1.30",
+  "version": "1.1.31",
   "channels": ["twilio-whatsapp"],
   "channelConfigs": {
     "twilio-whatsapp": {

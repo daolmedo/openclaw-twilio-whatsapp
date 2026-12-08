@@ -47,8 +47,8 @@ const replayCache = createReplayCache({ ttlMs: 10 * 60_000, maxEntries: 10_000 }
 const BLOCKED_NOTICE_WINDOW_MS = 6 * 60 * 60_000;
 const blockedNoticeSentAt = new Map<string, number>();
 export const BLOCKED_SENDER_NOTICE =
-  "Este número no está autorizado para hablar con este agente. Pide al administrador de tu empresa que lo añada en Cody, en la configuración de WhatsApp del agente.";
-export const MODEL_SWITCH_UNAVAILABLE = "El cambio de modelo no está disponible en este número.";
+  "This number is not allowed to message this agent. Ask your company's administrator to add it in Cody, in the agent's WhatsApp settings.";
+export const MODEL_SWITCH_UNAVAILABLE = "Switching models is not available on this number.";
 
 export function shouldSendBlockedNotice(key: string, now = Date.now()): boolean {
   const last = blockedNoticeSentAt.get(key);
@@ -736,7 +736,7 @@ export function registerTwilioWhatsappHttpRoutes(
           gateway,
         }).catch((err) => {
           console.error("[twilio-whatsapp] Model command failed:", err);
-          return "No he podido cambiar el modelo. Inténtalo de nuevo en un momento.";
+          return "I could not switch the model. Please try again in a moment.";
         });
         console.log(`[twilio-whatsapp] Model command ${modelCommand} for account=${account.accountId}`);
         await reply(text);

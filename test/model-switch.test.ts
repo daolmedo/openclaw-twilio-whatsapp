@@ -56,8 +56,8 @@ test("/max pins the conversation and /cody on a Cody agent removes the pin", asy
 
 test("asking for the current model does not patch", async () => {
   const same = fakeGateway({ modelProvider: "cody" });
-  assert.match(await runModelCommand({ command: "cody", cfg, agentId: "a1", sessionKey: "k", gateway: same.gateway }), /Ya estás/);
-  assert.match(await runModelCommand({ command: "status", cfg, agentId: "a1", sessionKey: "k", gateway: same.gateway }), /Ahora hablas con Cody\./);
+  assert.match(await runModelCommand({ command: "cody", cfg, agentId: "a1", sessionKey: "k", gateway: same.gateway }), /already talking/);
+  assert.match(await runModelCommand({ command: "status", cfg, agentId: "a1", sessionKey: "k", gateway: same.gateway }), /You are talking to Cody\./);
   assert.ok(same.calls.every(([method]) => method !== "sessions.patch"));
 });
 
@@ -65,7 +65,7 @@ test("an idle Cody Max conversation goes back to Cody after 4 hours", async () =
   const now = 10_000_000_000;
   const idle = fakeGateway({ modelProvider: "cody-max", updatedAt: now - CODY_MAX_IDLE_REVERT_MS - 1 });
   const notice = await revertIdleCodyMax({ cfg, agentId: "a1", sessionKey: "k", gateway: idle.gateway, now });
-  assert.match(notice ?? "", /vuelto a Cody/);
+  assert.match(notice ?? "", /back on Cody/);
   assert.deepEqual(idle.calls.at(-1), ["sessions.patch", { key: "k", model: null }]);
 
   const recent = fakeGateway({ modelProvider: "cody-max", updatedAt: now - 60_000 });

@@ -115,20 +115,20 @@ export async function runModelCommand(params: {
 
   if (command === "status") {
     const other: CodyModel = current === "cody-max" ? "cody" : "cody-max";
-    return `Ahora hablas con ${LABELS[current]}. Escribe /${other === "cody-max" ? "max" : "cody"} para cambiar a ${LABELS[other]}.`;
+    return `You are talking to ${LABELS[current]}. Type /${other === "cody-max" ? "max" : "cody"} to switch to ${LABELS[other]}.`;
   }
   if (command === current) {
-    return `Ya estás hablando con ${LABELS[current]}.`;
+    return `You are already talking to ${LABELS[current]}.`;
   }
   const result = await pin(gateway, cfg, agentId, sessionKey, command);
   if (!result.ok) {
     console.error(`[twilio-whatsapp] Model switch failed: ${result.error?.message ?? "unknown error"}`);
-    return "No he podido cambiar el modelo. Inténtalo de nuevo en un momento.";
+    return "I could not switch the model. Please try again in a moment.";
   }
   if (command === "cody-max") {
-    return "Ahora hablas con Cody Max, para tareas complejas. Usa de 2 a 4 veces más créditos que Cody, y tu próximo mensaje vuelve a leer toda la conversación. Escribe /cody para volver. Si pasan 4 horas sin mensajes, la conversación vuelve sola a Cody.";
+    return "You are now talking to Cody Max, for complex tasks. It uses 2–4× more credits than Cody, and your next message re-reads the whole conversation. Type /cody to go back. After 4 hours without messages, the conversation goes back to Cody on its own.";
   }
-  return "Ahora hablas con Cody. Tu próximo mensaje vuelve a leer toda la conversación.";
+  return "You are now talking to Cody. Your next message re-reads the whole conversation.";
 }
 
 /**
@@ -153,5 +153,5 @@ export async function revertIdleCodyMax(params: {
     console.error(`[twilio-whatsapp] Idle Cody Max revert failed: ${result.error?.message ?? "unknown error"}`);
     return undefined;
   }
-  return "Han pasado más de 4 horas sin mensajes, así que esta conversación ha vuelto a Cody. Escribe /max si quieres seguir con Cody Max.";
+  return "More than 4 hours have passed without messages, so this conversation is back on Cody. Type /max to keep using Cody Max.";
 }
